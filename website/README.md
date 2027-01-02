@@ -32,8 +32,18 @@ Every build runs `scripts/check-site-links.py` to crawl the generated HTML and f
 links, broken fragment anchors, missing local assets, placeholder links (`#`), empty pages, inline scripts/handlers,
 or buttons without a wired action.
 
-Deploy: `.github/workflows/pages.yml` on every push to main. The custom domain is
-`static/CNAME`; DNS is set at the registrar (see the PR that added this folder).
+The same check serves the site on a local port under `/agent-deck/` and at the root and follows
+every link and picture from every page, including the 404 page.
+
+Deploy: `.github/workflows/pages.yml` on every push to main.
+
+## The site's address
+
+`baseURL` in `hugo.toml` is the one value that says where the site lives. Until the domain works
+it is `https://asheshgoplani.github.io/agent-deck/`; afterwards `https://agent-deck.com/`. Canonical
+addresses, the sitemap, `robots.txt`, the preview picture and the 404 page follow it. Links between
+pages are written from the root (`/guide/install/`) and become relative in the build, so the pages
+work at both addresses.
 
 ## Early-access form
 
@@ -68,6 +78,7 @@ in CI.
    - Source: GitHub Actions.
    - Custom domain: `agent-deck.com`.
    - Once DNS resolves, Enforce HTTPS.
+   - Then set `baseURL = "https://agent-deck.com/"` in `hugo.toml` and merge that.
 4. Repository Settings > Environments > `github-pages`: limit deployment branches to `main`. `pages.yml` refuses other refs as well.
 5. Early-access form:
    - Create the provider form with double opt-in on. For MailerLite, add the text fields `role`, `use_case`, `harnesses` and `platform` first.

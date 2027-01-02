@@ -10,9 +10,9 @@
     {{- range .Pages.ByDate.Reverse }}
     <article class="note-row">
       <p class="note-meta">{{ .Date.Format "2006-01-02" }}{{ with .Params.tag }} · {{ . }}{{ end }} · {{ .ReadingTime }} min read</p>
-      <h2><a href="{{ .RelPermalink }}">{{ .Title }}</a></h2>
+      <h2><a href="{{ partial "sitepath.html" .RelPermalink }}">{{ .Title }}</a></h2>
       <p>{{ .Params.summary | default .Summary }}</p>
-      <p class="card-link"><a href="{{ .RelPermalink }}">Read note &rarr;</a></p>
+      <p class="card-link"><a href="{{ partial "sitepath.html" .RelPermalink }}">Read note &rarr;</a></p>
     </article>
     {{- end }}
   </div>

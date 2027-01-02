@@ -64,13 +64,13 @@
             <button type="button" class="media-btn is-active" aria-pressed="true"
               data-media-tab="tui"
               data-media-title="agent-deck · tui"
-              data-media-src="/img/tui.png"
+              data-media-src="img/tui.png"
               data-media-height="943"
               data-media-alt="Agent Deck terminal UI showing nine sessions across frontend, backend and ops groups running Claude Code, OpenCode, Codex and Gemini CLI, with live Claude output on the right">TUI screenshot</button>
             <button type="button" class="media-btn" aria-pressed="false"
               data-media-tab="gif"
               data-media-title="agent-deck · live demo"
-              data-media-src="/img/hero.gif"
+              data-media-src="img/hero.gif"
               data-media-height="1007"
               data-media-alt="Animated demo of eight harnesses running on one project in Agent Deck, stepping through live previews and handing a review task to a waiting Gemini session with agent-deck session send">Live demo (GIF)</button>
           </div>
@@ -282,9 +282,9 @@ agent-deck</code></pre>
         {{- range $notes }}
         <article class="note-card">
           <p class="note-meta">{{ .Date.Format "2006-01-02" }}{{ with .Params.tag }} · {{ . }}{{ end }}</p>
-          <h3><a href="{{ .RelPermalink }}">{{ .Title }}</a></h3>
+          <h3><a href="{{ partial "sitepath.html" .RelPermalink }}">{{ .Title }}</a></h3>
           <p>{{ .Params.summary | default .Summary }}</p>
-          <p class="card-link"><a href="{{ .RelPermalink }}">Read note &rarr;</a></p>
+          <p class="card-link"><a href="{{ partial "sitepath.html" .RelPermalink }}">Read note &rarr;</a></p>
         </article>
         {{- end }}
       </div>

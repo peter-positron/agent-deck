@@ -4,14 +4,27 @@ broken internal fragment anchors, missing local assets, placeholder or
 protocol-relative links, empty main content, CSP/script-src violations,
 inline event handlers, or buttons without a wired action.
 
+It also serves the site on a local port the way GitHub Pages does, once under
+/agent-deck/ (asheshgoplani.github.io) and once at the root (agent-deck.com),
+and follows every link, stylesheet, script and picture of every page. The
+canonical addresses, sitemap, robots.txt, preview picture and 404 page must
+all use the one baseURL of website/hugo.toml.
+
 Usage: python3 scripts/check-site-links.py <built-public-dir>
 """
 
+import http.client
+import http.server
 import os
 import posixpath
+import re
 import sys
+import threading
 from html.parser import HTMLParser
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
+
+# Where the site is served: the GitHub address and the custom domain.
+MOUNTS = ("/agent-deck/", "/")
 
 # Known interactive button data-* attributes handled by website/static/site.js.
 WIRED_BUTTON_ATTRS = ("data-install-tab", "data-copy-target", "data-media-tab")
@@ -30,6 +43,8 @@ class PageInspector(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.ids = set()
+        self.base = ""             # <base href>
+        self.self_urls = []        # absolute addresses the page gives for itself
         self.links = []            # (tag, attr, value)
         self.assets = []           # (tag, attr, value)
         self.scripts = []          # list of src values (None for inline)
@@ -64,6 +79,13 @@ class PageInspector(HTMLParser):
 
         if tag == "meta" and attr_map.get("http-equiv", "").lower() == "content-security-policy":
             self.csp_values.append(attr_map.get("content", ""))
+
+        if tag == "base":
+            self.base = attr_map.get("href", "")
+        if tag == "link" and attr_map.get("rel", "").lower() == "canonical":
+            self.self_urls.append(("canonical", attr_map.get("href", "")))
+        if tag == "meta" and attr_map.get("property") in ("og:url", "og:image"):
+            self.self_urls.append((attr_map["property"], attr_map.get("content", "")))
 
         if "id" in attr_map and attr_map["id"]:
             self.ids.add(attr_map["id"])
@@ -177,6 +199,129 @@ def resolve_local_path(public_dir, page_rel, url_path):
         if cand and os.path.isfile(cand) and _inside_root(public_dir, cand):
             return cand
     return None
+
+
+def serve(public_dir, mount):
+    """Serve public_dir under mount like GitHub Pages: 404.html for anything missing."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            path = unquote(urlsplit(self.path).path)
+            found = None
+            if path.startswith(mount):
+                rel = posixpath.normpath("/" + path[len(mount):]).lstrip("/")
+                cand = os.path.join(public_dir, rel)
+                if os.path.isdir(cand):
+                    cand = os.path.join(cand, "index.html")
+                if os.path.isfile(cand) and _inside_root(public_dir, cand):
+                    found = cand
+            status = 200 if found else 404
+            body = b""
+            page = found or os.path.join(public_dir, "404.html")
+            if os.path.isfile(page):
+                with open(page, "rb") as fh:
+                    body = fh.read()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def configured_base(parsed, public_dir):
+    """The baseURL the site was built with: the home page's canonical address."""
+    home = parsed.get(os.path.join(public_dir, "index.html"))
+    if home:
+        for kind, url in home[1].self_urls:
+            if kind == "canonical":
+                return url
+    return ""
+
+
+def check_served(public_dir, parsed, mount, base):
+    """Follow everything on every page over HTTP with the site mounted at mount."""
+    errors = []
+    server = serve(public_dir, mount)
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=20)
+    origin = "http://site.test"
+    statuses = {}
+
+    def fetch(path):
+        if path not in statuses:
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            statuses[path] = (resp.status, resp.read())
+        return statuses[path]
+
+    try:
+        pages = []
+        for rel, page in parsed.values():
+            web = rel.replace(os.sep, "/")
+            if web != "404.html":
+                pages.append((rel, mount + re.sub(r"(^|/)index\.html$", r"\1", web), page))
+        # A missing page deep in the site answers with 404.html; its links must
+        # work from there. Its <base> names the configured address.
+        if urlsplit(base).path == mount:
+            deep = mount + "guide/no-such-page/deeper/"
+            status, body = fetch(deep)
+            if status != 404 or not body:
+                errors.append(f"[{mount}] no 404 page for {deep} (HTTP {status}, {len(body)} bytes)")
+            else:
+                missing = PageInspector()
+                missing.feed(body.decode("utf-8"))
+                pages.append(("404.html", deep, missing))
+        for rel, address, page in pages:
+            if fetch(address)[0] != 200 and rel != "404.html":
+                errors.append(f"[{mount}] {rel}: the page itself answers {fetch(address)[0]}")
+            start = urljoin(origin + address, urlsplit(page.base).path) if page.base else origin + address
+            targets = [v for _, _, v in page.links + page.assets]
+            targets += [s for s in page.scripts if s]
+            targets += [b["attrs"]["data-media-src"] for b in page.buttons if "data-media-src" in b["attrs"]]
+            for raw in targets:
+                url = urlsplit(urljoin(start, raw.strip()))
+                if f"{url.scheme}://{url.netloc}" != origin:
+                    continue
+                status = fetch(url.path)[0]
+                if status != 200:
+                    errors.append(f"[{mount}] {rel}: '{raw}' answers {status}")
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+    return errors, len(statuses)
+
+
+def check_own_address(public_dir, parsed, base):
+    """Every absolute address the site gives for itself starts with baseURL and exists."""
+    errors = []
+    if not base.startswith("https://") or not base.endswith("/"):
+        return [f"index.html: canonical '{base}' is not an https address ending in /"]
+    found = []
+    for rel, page in parsed.values():
+        found += [(f"{rel} {kind}", url) for kind, url in page.self_urls]
+    for name, pattern in (("sitemap.xml", r"<loc>([^<]+)</loc>"), ("robots.txt", r"(?m)^Sitemap:\s*(\S+)")):
+        path = os.path.join(public_dir, name)
+        urls = []
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                urls = re.findall(pattern, fh.read())
+        if not urls:
+            errors.append(f"{name}: missing or without an address")
+        found += [(name, url) for url in urls]
+    for where, url in found:
+        if not url.startswith(base):
+            errors.append(f"{where}: '{url}' is not under the site's address {base}")
+        elif resolve_local_path(public_dir, "index.html", "/" + url[len(base):]) is None:
+            errors.append(f"{where}: '{url}' does not exist")
+    return errors
 
 
 def main():
@@ -338,6 +483,15 @@ def main():
                 if resolve_local_path(public_dir, rel, msrc) is None:
                     errors.append(f"{rel}: media button references missing asset '{msrc}'")
 
+    # 7. The site works where it is served, and names one address for itself
+    base = configured_base(parsed, public_dir)
+    errors += check_own_address(public_dir, parsed, base)
+    followed = []
+    for mount in MOUNTS:
+        mount_errors, count = check_served(public_dir, parsed, mount, base)
+        errors += mount_errors
+        followed.append(f"{count} under {mount}")
+
     if errors:
         print(f"FAIL site link/button check ({len(errors)} issue(s) across {len(html_files)} pages):", file=sys.stderr)
         for e in errors:
@@ -346,7 +500,8 @@ def main():
 
     print(
         f"ok   site link/button check: {len(html_files)} pages, "
-        f"{checked_links} links, {checked_assets} assets, {checked_buttons} buttons — 0 issues"
+        f"{checked_links} links, {checked_assets} assets, {checked_buttons} buttons — 0 issues; "
+        f"served addresses followed: {', '.join(followed)}; site address {base}"
     )
 
 

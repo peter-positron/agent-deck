@@ -3,16 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+{{- if eq .Kind "404" }}
+{{- /* GitHub Pages shows this page at any address, so its relative links need a fixed start. */}}
+<base href="{{ site.BaseURL }}">
+{{- end }}
 {{- $eaOrigin := partial "early-access-origin.html" . }}
 {{- $send := cond (eq $eaOrigin "") "'self'" (printf "'self' %s" $eaOrigin) }}
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src {{ $send }}; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action {{ $send }}">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 {{- $title := cond .IsHome (printf "%s — Run all your coding agents side by side, on your own machines" site.Title) (printf "%s · %s" .Title site.Title) }}
+{{- if eq .Kind "404" }}{{ $title = printf "Page not found · %s" site.Title }}{{ end }}
 {{- $desc := "" }}
 {{- with .Params.description }}{{ $desc = . }}{{ else }}{{ $desc = site.Params.description }}{{ end }}
 <title>{{ $title }}</title>
 <meta name="description" content="{{ $desc }}">
+{{- if eq .Kind "404" }}
+<meta name="robots" content="noindex">
+{{- else }}
 <link rel="canonical" href="{{ .Permalink }}">
+{{- end }}
 <meta property="og:type" content="{{ if eq .Section "notes" }}{{ if .IsPage }}article{{ else }}website{{ end }}{{ else }}website{{ end }}">
 <meta property="og:title" content="{{ $title }}">
 <meta property="og:description" content="{{ $desc }}">
@@ -26,7 +35,7 @@
 <link rel="stylesheet" href="/syntax.css">
 </head>
 <body class="{{ if .IsHome }}home{{ else if eq .Section "notes" }}editorial{{ else }}doc{{ end }}">
-<a class="skip" href="#main">Skip to content</a>
+<a class="skip" href="{{ if eq .Kind "404" }}404.html{{ end }}#main">Skip to content</a>
 {{ partial "header.html" . }}
 {{ block "main" . }}{{ end }}
 {{ partial "footer.html" . }}

@@ -1,11 +1,17 @@
 # agent-deck.com. Content comes from the repository (README, docs/, skills/,
 # CHANGELOG): `go run ./tools/docsgen -site <dir>` stages it next to these
 # layouts, then `hugo --source <dir>` builds. See website/README.md.
-baseURL = "https://agent-deck.com/"
+
+# THE ONE LINE to change when agent-deck.com goes live (website/README.md,
+# "Going live"): "https://agent-deck.com/". Canonical addresses, the sitemap,
+# robots.txt, the preview picture and the 404 page follow it. Links between
+# pages are relative, so every page works under both addresses either way.
+baseURL = "https://asheshgoplani.github.io/agent-deck/"
+relativeURLs = true
 locale = "en"
 title = "Agent Deck"
 disableKinds = ["taxonomy", "term", "RSS"]
-enableRobotsTXT = false
+enableRobotsTXT = true
 enableGitInfo = false
 disableHugoGeneratorInject = true
 

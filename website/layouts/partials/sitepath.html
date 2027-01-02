@@ -1,0 +1,4 @@
+{{- /* A page's address from the site's root ("/guide/"), without the path the
+     site is served under ("/agent-deck/"). Hugo's relativeURLs turns it into a
+     relative link and would otherwise put that path in twice. */ -}}
+{{- return printf "/%s" (strings.TrimPrefix (urls.Parse site.BaseURL).Path .) -}}
