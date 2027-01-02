@@ -4,12 +4,14 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/BurntSushi/toml"
 	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
@@ -72,7 +74,7 @@ func PreAcceptCodexTrust(codexConfigPath, projectDir string) error {
 		return fmt.Errorf("read %s: %w", codexConfigPath, err)
 	}
 	out, err := codexConfigWithTrust(data, projectDir, func(cfg map[string]any) []string {
-		return codexTrustParents(cfg, projectDir)
+		return codexTrustParents(cfg["project_root_markers"], projectDir)
 	})
 	if err != nil {
 		return fmt.Errorf("update %s: %w", codexConfigPath, err)
@@ -90,14 +92,14 @@ func PreAcceptCodexTrust(codexConfigPath, projectDir string) error {
 	return nil
 }
 
-var codexProjectsKey = regexp.MustCompile(`(?m)^\x{FEFF}?[ \t]*["']?projects["']?[ \t]*=`)
+var codexProjectsKey = regexp.MustCompile(`(?m)^\x{FEFF}?[ \t]*(projects|'projects'|"(?:[^"\\\r\n]|\\.)*")[ \t]*=`)
 
 // codexInlineProjects reports whether data gives projects as an inline table,
 // and not only a projects key in another table or the text of a string.
 func codexInlineProjects(data []byte) bool {
-	for _, loc := range codexProjectsKey.FindAllIndex(data, -1) {
+	for _, loc := range codexProjectsKey.FindAllSubmatchIndex(data, -1) {
 		before := map[string]any{}
-		if err := toml.Unmarshal(append(data[:loc[0]:loc[0]], "projects = 1"...), &before); err == nil && before["projects"] == int64(1) {
+		if err := toml.Unmarshal(append(data[:loc[3]:loc[3]], " = 1"...), &before); err == nil && before["projects"] == int64(1) {
 			return true
 		}
 	}
@@ -170,11 +172,12 @@ func codexConfigWithTrust(data []byte, projectDir string, parents func(cfg map[s
 
 // codexTrustParents returns the other folders whose trust level Codex applies to
 // projectDir: its resolved path, the project root, and the root of the main
-// repository when projectDir is in a linked worktree.
-func codexTrustParents(cfg map[string]any, projectDir string) []string {
+// repository when projectDir is in a linked worktree. rootMarkers is the value of
+// project_root_markers in the user's Codex config, nil when it is not set.
+func codexTrustParents(rootMarkers any, projectDir string) []string {
 	dir := realPathOrSelf(projectDir)
 	markers := []string{".git"}
-	if configured, ok := cfg["project_root_markers"].([]any); ok {
+	if configured, ok := rootMarkers.([]any); ok {
 		markers = nil
 		for _, m := range configured {
 			if marker, _ := m.(string); marker != "" {
@@ -195,10 +198,10 @@ func codexProjectRoot(dir string, markers []string) string {
 	for {
 		for _, marker := range markers {
 			path := filepath.Join(dir, marker)
-			fi, err := os.Stat(path)
+			fi, err := codexStat(path)
 			if err == nil && marker == ".git" && fi.IsDir() {
 				// Codex passes over a .git folder that is not a repository.
-				_, err = os.Stat(filepath.Join(path, "HEAD"))
+				_, err = codexStat(filepath.Join(path, "HEAD"))
 			}
 			if err == nil {
 				return dir
@@ -228,7 +231,7 @@ func codexMainRepository(dir string) string {
 		return "" // a submodule, or a broken pointer
 	}
 	// A copied or moved worktree still points to a git dir that is not its own.
-	registered, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+	registered, err := codexReadPointer(filepath.Join(gitDir, "gitdir"))
 	if err != nil {
 		return ""
 	}
@@ -248,9 +251,63 @@ func codexMainRepository(dir string) string {
 	return main
 }
 
+// codexPointerMaxBytes is Codex's own limit for a git pointer file.
+const codexPointerMaxBytes = 64 * 1024
+
+// codexOpenDir opens the folder that holds path, links resolved, and returns it
+// with path's name in it. Every look at a project's git files goes through it:
+// an os.Root cannot be led out of that folder.
+func codexOpenDir(path string) (*os.Root, string, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, "", err
+	}
+	dir, name := filepath.Split(real)
+	if name == "" {
+		name = "."
+	}
+	root, err := os.OpenRoot(dir)
+	return root, name, err
+}
+
+func codexStat(path string) (os.FileInfo, error) {
+	root, name, err := codexOpenDir(path)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Stat(name)
+}
+
+// codexReadPointer reads a git pointer file. Like Codex it takes only a small
+// regular file, so a link, a FIFO or a device in a project cannot block or
+// fill agent-deck.
+func codexReadPointer(path string) ([]byte, error) {
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	name := filepath.Base(path)
+	fi, err := dir.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > codexPointerMaxBytes {
+		return nil, fmt.Errorf("%s is not a git pointer file", path)
+	}
+	// O_NONBLOCK: a FIFO put there after the check does not block the open.
+	f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, codexPointerMaxBytes))
+}
+
 func sameExistingFile(a, b string) bool {
-	fa, errA := os.Stat(a)
-	fb, errB := os.Stat(b)
+	fa, errA := codexStat(a)
+	fb, errB := codexStat(b)
 	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }
 
@@ -258,14 +315,14 @@ func sameExistingFile(a, b string) bool {
 // the one its .git file points to. "" when there is none.
 func codexGitDir(root string) string {
 	path := filepath.Join(root, ".git")
-	fi, err := os.Stat(path)
+	fi, err := codexStat(path)
 	if err != nil {
 		return ""
 	}
 	if fi.IsDir() {
 		return path
 	}
-	data, err := os.ReadFile(path)
+	data, err := codexReadPointer(path)
 	if err != nil {
 		return ""
 	}

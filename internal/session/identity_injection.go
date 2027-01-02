@@ -1160,6 +1160,7 @@ func identityTOMLString(s string) string {
 
 // codexConfigLayer is the subset of a codex config.toml this package reads.
 type codexConfigLayer struct {
+	ProjectRootMarkers any `toml:"project_root_markers"`
 	// DeveloperInstructions is a pointer so an explicit empty override
 	// (developer_instructions = "") is distinguished from an absent key:
 	// codex treats the former as "clear it" (verified with codex debug
@@ -1319,10 +1320,7 @@ func codexProjectBoundary(start string) string {
 // the rule.
 func codexProjectTrusted(user codexConfigLayer, project string) bool {
 	target := realPathOrSelf(project)
-	folders := []string{project, target, codexProjectBoundary(target)}
-	if root := codexMainRepository(target); root != "" {
-		folders = append(folders, root, realPathOrSelf(root))
-	}
+	folders := append([]string{project}, codexTrustParents(user.ProjectRootMarkers, project)...)
 	for _, folder := range folders {
 		if level := user.Projects[folder].TrustLevel; level != "" {
 			return level == codexTrustLevelTrusted

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -258,7 +259,7 @@ func TestCodexConfigWithTrust_KeepsTheFile(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := codexConfigWithTrust([]byte(tc.config), tc.dir, nil)
+			got, err := codexTrustedConfig(t, tc.config, tc.dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -278,10 +279,11 @@ func TestCodexConfigWithTrust_RefusesOtherLayouts(t *testing.T) {
 		"dotted folder":               "projects.\"/work/repo\".note = 1\n",
 		"dotted inline folder":        "projects.\"/work/repo\" = { note = 1 }\n",
 		"folder in projects":          "[projects]\n\"/work/repo\".note = 1\n",
+		"escaped key":                 "\"proj\\u0065cts\" = {}\n",
 		"header in a string":          "text = \"\"\"\n[projects.\"/work/repo\"]\n\"\"\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got, err := codexConfigWithTrust([]byte(config), "/work/repo", nil); err == nil {
+			if got, err := codexTrustedConfig(t, config, "/work/repo"); err == nil {
 				t.Fatalf("config written:\n%s", got)
 			}
 		})
@@ -463,4 +465,69 @@ func TestCodexEffectiveDeveloperInstructions_TrustedSymlink(t *testing.T) {
 	if got, _ := codexEffectiveDeveloperInstructions(home, link); got != "PROJECT" {
 		t.Fatalf("instructions = %q, want %q", got, "PROJECT")
 	}
+}
+
+// A module that is a project root by project_root_markers decides before the
+// repository around it.
+func TestCodexEffectiveDeveloperInstructions_ProjectRootMarkers(t *testing.T) {
+	project, root := codexTrustSubfolder(t)
+	module := filepath.Dir(project)
+	writeTestFile(t, filepath.Join(module, "go.mod"), "module m\n")
+	writeTestFile(t, filepath.Join(project, ".codex", "config.toml"), "developer_instructions = \"PROJECT\"\n")
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.toml"), "developer_instructions = \"USER\"\nproject_root_markers = [\"go.mod\"]\n"+
+		"[projects.\""+module+"\"]\ntrust_level = \"trusted\"\n[projects.\""+root+"\"]\ntrust_level = \"untrusted\"\n")
+	if got, _ := codexEffectiveDeveloperInstructions(home, project); got != "PROJECT" {
+		t.Fatalf("instructions = %q, want %q", got, "PROJECT")
+	}
+}
+
+// A pipe as .git, or as the gitdir file it leads to, must not block a start.
+func TestPreAcceptCodexTrust_PipeInGitFiles(t *testing.T) {
+	for name, pipe := range map[string]func(t *testing.T, project string) string{
+		".git": func(_ *testing.T, project string) string { return filepath.Join(project, ".git") },
+		"gitdir file": func(t *testing.T, project string) string {
+			gitDir := filepath.Join(t.TempDir(), "worktrees", "linked")
+			if err := os.MkdirAll(gitDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(project, ".git"), "gitdir: "+gitDir+"\n")
+			return filepath.Join(gitDir, "gitdir")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project := t.TempDir()
+			path := pipe(t, project)
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(t.TempDir(), "config.toml")
+			done := make(chan error, 1)
+			go func() { done <- PreAcceptCodexTrust(config, project) }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+					_ = f.Close() // end the blocked read
+					<-done
+				}
+				t.Fatal("blocked on the pipe")
+			}
+		})
+	}
+}
+
+// codexTrustedConfig returns config after PreAcceptCodexTrust for dir. It calls
+// only what main has, so these tests also build there.
+func codexTrustedConfig(t *testing.T, config, dir string) ([]byte, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	writeTestFile(t, path, config)
+	if err := PreAcceptCodexTrust(path, dir); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
 }
